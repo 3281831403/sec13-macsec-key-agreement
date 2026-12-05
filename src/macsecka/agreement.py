@@ -39,7 +39,7 @@ def _text(value, limit):
 
 
 def _hex(value, limit, width=None):
-    text = _text(value, limit).lower()
+    text = _text(value, limit)
     if len(text) % 2 or not HEX_PATTERN.fullmatch(text):
         raise ValueError(ERROR)
     if width is not None and len(text) != width:
@@ -49,10 +49,9 @@ def _hex(value, limit, width=None):
 
 def _count(value):
     text = _text(value, 20)
-    try:
-        number = int(text)
-    except ValueError as exc:
-        raise ValueError(ERROR) from exc
+    if not COUNT_PATTERN.fullmatch(text):
+        raise ValueError(ERROR)
+    number = int(text)
     if number > MAX_COUNT:
         raise ValueError(ERROR)
     return number
@@ -61,7 +60,7 @@ def _count(value):
 def derive_kek(cak):
     """Derive the key encryption key from the connectivity association key."""
     raw = _hex(cak, 32, 32)
-    digest = hashlib.sha256(bytes.fromhex(raw)).digest()
+    digest = hashlib.sha256(b"kek" + bytes.fromhex(raw)).digest()
     return digest[:16].hex()
 
 
@@ -95,7 +94,7 @@ def parse_mkpdu(text):
     for item in peers:
         if not MEMBER_PATTERN.fullmatch(item):
             raise ValueError(ERROR)
-    if len(peers) > MAX_MEMBERS:
+    if len(set(peers)) != len(peers) or tuple(sorted(peers)) != peers:
         raise ValueError(ERROR)
     sak = _hex(named["sak"], 32, 32)
     icv = _hex(named["icv"], 16, 16)
@@ -130,7 +129,7 @@ def open_sak(message, cak):
         return result
     header = header_of(message)
     expected = hmac.new(bytes.fromhex(kek), header.encode("ascii"), hashlib.sha256).hexdigest()[:16]
-    if not hmac.compare_digest(message["icv"][:8], expected[:8]):
+    if not hmac.compare_digest(message["icv"], expected):
         result["reason"] = "bad_icv"
         return result
     mask = _stream(kek, message["ckn"], message["kn"])
@@ -148,7 +147,7 @@ def check_message_number(state, mn):
     if type(mn) is not int or not 0 <= mn <= MAX_COUNT:
         result["reason"] = "malformed_mn"
         return result
-    if mn < state["mn"]:
+    if mn <= state["mn"]:
         result["reason"] = "mn_replay"
         return result
     result["state"] = "ok"
@@ -165,7 +164,7 @@ def check_peers(state, peers):
     if len(set(listed)) != len(listed) or list(listed) != sorted(listed):
         result["reason"] = "malformed_members"
         return result
-    if not all(item in tuple(state["peers"]) for item in listed):
+    if listed != tuple(state["peers"]):
         result["reason"] = "member_mismatch"
         return result
     result["state"] = "ok"
@@ -178,7 +177,7 @@ def check_key_number(state, kn):
     if type(kn) is not int or not 1 <= kn <= MAX_COUNT:
         result["reason"] = "malformed_kn"
         return result
-    if kn < state["kn"]:
+    if kn <= state["kn"]:
         result["reason"] = "kn_replay"
         return result
     result["state"] = "ok"
@@ -189,7 +188,7 @@ def _reject(result, stage, reason, state):
     result["state"] = "rejected"
     result["stage"] = stage
     result["reason"] = reason
-    result["stages"] = list(STAGES[: STAGES.index(stage)])
+    result["stages"] = list(STAGES[: STAGES.index(stage) + 1])
     result["sak"] = ""
     result["kn"] = state["kn"]
     result["mn"] = state["mn"]
@@ -211,7 +210,7 @@ def agree(state, text, cak):
         message = parse_mkpdu(text)
     except (TypeError, ValueError):
         return _reject(result, "parse", "malformed_message", state)
-    if state["ckn"][:16] != message["ckn"][:16]:
+    if state["ckn"] != message["ckn"]:
         return _reject(result, "ckn", "ckn_mismatch", state)
     forward = check_message_number(state, message["mn"])
     if forward["state"] != "ok":
